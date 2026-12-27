@@ -22,13 +22,14 @@ Only a project's public anon/publishable key belongs in `VITE_SUPABASE_ANON_KEY`
 
 ## Features and boundaries
 
+- Public spa directory, service search, appointment requests, and spa-partner listing
 - Owner sign-up/sign-in, business workspace, dashboard and daily schedule
-- Appointment creation/status management, customer records, and therapist/staff records
+- Private appointment creation/status management, public booking-request inbox, customer records, and therapist/staff records
 - Service catalog and prices; manual payment records and revenue reports
 - Reminder queue displayed in the dashboard for staff to send
 - Responsive desktop/mobile layouts
 
-Payment records are bookkeeping only; the app does not process payments or collect card details. Reminders are visible in the dashboard but are not sent automatically; automated email/SMS delivery needs a provider and a scheduled server-side job. Team records are managed by the business owner; staff invitations and separate staff logins are not implemented. This initial release is a single-owner workspace, not a complete multi-role enterprise platform.
+Payment records are bookkeeping only; the app does not process payments or collect card details. Public booking requests can be created only for listed spas and active services; the customer name and phone are visible only to that spa's owner through RLS. Reminders are visible in the dashboard but are not sent automatically; automated email/SMS delivery needs a provider and a scheduled server-side job. Team records are managed by the business owner; staff invitations and separate staff logins are not implemented. This initial release is a single-owner workspace, not a complete multi-role enterprise platform.
 
 ## Netlify
 

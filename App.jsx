@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
-  CalendarDays, Check, Clock3, CreditCard, LogOut, Plus, Search,
-  Scissors, ShieldCheck, Sparkles, Users, X
+  CalendarDays, Check, Clock3, CreditCard, LogOut, MapPin, Plus,
+  Search, Scissors, ShieldCheck, Sparkles, Users, X
 } from 'lucide-react';
 import { supabase } from './supabase';
 
@@ -23,8 +23,14 @@ const demoData = {
   appointments: [
     { id: 'a1', customer_id: 'c1', staff_id: 't1', service_id: 's1', appointment_date: new Date().toISOString().slice(0, 10), appointment_time: '15:00', status: 'Confirmed', reminder_at: '', notes: '' }
   ],
-  payments: [{ id: 'p1', appointment_id: 'a1', customer_id: 'c1', amount: 1499, method: 'Cash', status: 'Paid', paid_at: new Date().toISOString() }]
+  payments: [{ id: 'p1', appointment_id: 'a1', customer_id: 'c1', amount: 1499, method: 'Cash', status: 'Paid', paid_at: new Date().toISOString() }],
+  booking_requests: []
 };
+const demoDirectory = [
+  { id: 'spa1', name: 'Serene Wellness Spa', area: 'Indiranagar, Bengaluru', phone: '+91 90000 00001', description: 'A calm space for relaxation and wellness.', services: [{ id: 'spa1-service', name: 'Full body massage', category: 'Massage', duration_minutes: 60, price: 1499, active: true }] },
+  { id: 'spa2', name: 'Urban Escape Spa', area: 'Koramangala, Bengaluru', phone: '+91 90000 00002', description: 'Personalised spa experiences in the city.', services: [{ id: 'spa2-service', name: 'Aromatherapy', category: 'Massage', duration_minutes: 60, price: 1799, active: true }] },
+  { id: 'spa3', name: 'Bliss Therapy Studio', area: 'HSR Layout, Bengaluru', phone: '+91 90000 00003', description: 'Professional therapists and a peaceful ambience.', services: [{ id: 'spa3-service', name: 'Deep tissue massage', category: 'Massage', duration_minutes: 60, price: 1999, active: true }] }
+];
 const currency = amount => new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR', maximumFractionDigits: 0 }).format(Number(amount || 0));
 const localDate = value => {
   const date = new Date(value);
@@ -34,6 +40,8 @@ const localDate = value => {
 };
 const dateToday = () => localDate(new Date());
 const localKey = 'spa-connect-workspace-v1';
+const directoryKey = 'sc-spas';
+const marketplaceBookingsKey = 'sc-bookings';
 const tableNames = Object.keys(emptyData);
 const fieldLabel = (value, list, idKey = 'id', labelKey = 'name') => list.find(item => item[idKey] === value)?.[labelKey] || '—';
 const errorText = error => error?.message || 'Something went wrong. Please try again.';
@@ -48,7 +56,29 @@ function readDemoData() {
   }
 }
 
-function AuthGate({ onAuthenticate, busy, message }) {
+function readDemoDirectory() {
+  try {
+    const saved = localStorage.getItem(directoryKey);
+    return saved ? JSON.parse(saved).map(spa => ({
+      ...spa,
+      services: [{ id: `${spa.id}-service`, name: spa.type, category: spa.type, duration_minutes: 60, price: Number(spa.price), active: true }]
+    })) : demoDirectory;
+  } catch (error) {
+    console.error('Unable to read spa listings from browser storage.', error);
+    return demoDirectory;
+  }
+}
+
+function readMarketplaceBookings() {
+  try {
+    return JSON.parse(localStorage.getItem(marketplaceBookingsKey) || '[]');
+  } catch (error) {
+    console.error('Unable to read booking requests from browser storage.', error);
+    return [];
+  }
+}
+
+function AuthGate({ onAuthenticate, onCancel, busy, message }) {
   const [register, setRegister] = useState(false);
   const [form, setForm] = useState({ email: '', password: '', business: '' });
   const change = event => setForm({ ...form, [event.target.name]: event.target.value });
@@ -58,6 +88,7 @@ function AuthGate({ onAuthenticate, busy, message }) {
   };
   return <main className="auth-wrap"><section className="auth-card">
     <div className="logo">SC</div><span className="eyebrow">YOUR SALON WORKSPACE</span>
+    {onCancel && <button className="text-button auth-back" onClick={onCancel}>← Back to spa directory</button>}
     <h1>{register ? 'Create your workspace' : 'Welcome back'}</h1>
     <p className="muted">{register ? 'Start managing appointments, customers and your team.' : 'Sign in to manage your spa or salon.'}</p>
     {message && <div className="notice">{message}</div>}
@@ -74,9 +105,13 @@ function AuthGate({ onAuthenticate, busy, message }) {
 
 export default function App() {
   const [data, setData] = useState(() => supabase ? emptyData : readDemoData());
-  const [page, setPage] = useState('dashboard');
+  const [page, setPage] = useState(() => supabase ? 'explore' : 'dashboard');
+  const [authOpen, setAuthOpen] = useState(false);
   const [user, setUser] = useState(null);
   const [business, setBusiness] = useState(null);
+  const [directory, setDirectory] = useState(() => supabase ? [] : readDemoDirectory());
+  const [marketplaceBookings, setMarketplaceBookings] = useState(readMarketplaceBookings);
+  const [publicSelected, setPublicSelected] = useState(null);
   const [authReady, setAuthReady] = useState(!supabase);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -99,6 +134,7 @@ export default function App() {
       if (error) setAuthMessage(error.message);
       if (alive && !authEventReceived) {
         setUser(result?.session?.user ?? null);
+        setPage(result?.session?.user ? 'dashboard' : 'explore');
         setAuthReady(true);
       }
     });
@@ -107,6 +143,8 @@ export default function App() {
       setUser(session?.user ?? null);
       setBusiness(null);
       setData(emptyData);
+      setPage(session?.user ? 'dashboard' : 'explore');
+      if (session?.user) setAuthOpen(false);
       setAuthMessage('');
       setAuthReady(true);
     });
@@ -152,6 +190,22 @@ export default function App() {
   }, [user, isDemo]);
 
   useEffect(() => {
+    if (!supabase) return;
+    let alive = true;
+    supabase.from('businesses')
+      .select('id,name,area,phone,description,services(id,name,category,duration_minutes,price,active)')
+      .eq('is_listed', true)
+      .then(({ data: listings, error }) => {
+        if (error) {
+          if (alive) notify(`Unable to load spa listings: ${errorText(error)}`);
+          return;
+        }
+        if (alive) setDirectory(listings || []);
+      });
+    return () => { alive = false; };
+  }, []);
+
+  useEffect(() => {
     if (!isDemo) return;
     try {
       localStorage.setItem(localKey, JSON.stringify(data));
@@ -159,6 +213,19 @@ export default function App() {
       notify(`Could not save demo data in this browser: ${errorText(error)}`);
     }
   }, [data, isDemo]);
+
+  useEffect(() => {
+    if (!isDemo) return;
+    try {
+      localStorage.setItem(directoryKey, JSON.stringify(directory.map(spa => ({
+        id: spa.id, name: spa.name, area: spa.area, phone: spa.phone,
+        description: spa.description, type: spa.services?.[0]?.name || '', price: spa.services?.[0]?.price || 0
+      }))));
+      localStorage.setItem(marketplaceBookingsKey, JSON.stringify(marketplaceBookings));
+    } catch (error) {
+      notify(`Could not save marketplace demo data: ${errorText(error)}`);
+    }
+  }, [directory, marketplaceBookings, isDemo]);
 
   const authenticate = async (action, form) => {
     setBusy(true);
@@ -239,6 +306,71 @@ export default function App() {
     }
   };
 
+  const submitPublicBooking = async event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+    try {
+      if (isDemo) {
+        const service = publicSelected.service;
+        const spa = publicSelected.spa;
+        setMarketplaceBookings(current => [{
+          id: crypto.randomUUID(), spa: spa.name, customer: values.customer_name, phone: values.phone,
+          date: values.appointment_date, time: values.appointment_time, service: service.name,
+          amount: service.price, notes: values.notes, status: 'Pending', created_at: new Date().toISOString()
+        }, ...current]);
+      } else {
+        const { error } = await supabase.from('booking_requests').insert({
+          business_id: publicSelected.spa.id,
+          service_id: publicSelected.service.id,
+          customer_name: values.customer_name,
+          phone: values.phone,
+          appointment_date: values.appointment_date,
+          appointment_time: values.appointment_time,
+          notes: values.notes || null
+        });
+        if (error) throw error;
+      }
+      setPublicSelected(null);
+      notify('Booking request sent. The spa will contact you to confirm.');
+    } catch (error) {
+      notify(`Could not submit your booking request: ${errorText(error)}`);
+    }
+  };
+
+  const savePublicListing = async event => {
+    event.preventDefault();
+    const values = Object.fromEntries(new FormData(event.currentTarget).entries());
+    try {
+      if (isDemo) {
+        const spa = {
+          id: crypto.randomUUID(), ...values,
+          services: [{ id: crypto.randomUUID(), name: values.service, category: values.service, duration_minutes: 60, price: Number(values.price), active: true }]
+        };
+        setDirectory(current => [spa, ...current]);
+      } else {
+        if (!business) throw new Error('Your workspace is still loading.');
+        const updated = await supabase.from('businesses').update({
+          name: values.name,
+          area: values.area,
+          phone: values.phone,
+          description: values.description || null,
+          is_listed: values.is_listed === 'on'
+        }).eq('id', business.id).select().single();
+        if (updated.error) throw updated.error;
+        setBusiness(updated.data);
+        setDirectory(current => current.filter(item => item.id !== business.id));
+        if (updated.data.is_listed) {
+          const { data: services, error } = await supabase.from('services').select('id,name,category,duration_minutes,price,active').eq('business_id', business.id).eq('active', true);
+          if (error) throw error;
+          setDirectory(current => [{ ...updated.data, services }, ...current]);
+        }
+      }
+      notify('Spa listing saved.');
+    } catch (error) {
+      notify(`Could not save the listing: ${errorText(error)}`);
+    }
+  };
+
   const remove = async (collection, id) => {
     if (!window.confirm('Delete this record? This cannot be undone.')) return;
     try {
@@ -275,14 +407,30 @@ export default function App() {
 
   if (needsConfiguration) return <ConfigurationRequired />;
   if (!authReady) return <main className="auth-wrap"><p>Loading secure sign-in…</p></main>;
-  if (!isDemo && !user) return <AuthGate onAuthenticate={authenticate} busy={busy} message={authMessage} />;
+  if (!isDemo && !user && authOpen) return <AuthGate onAuthenticate={authenticate} onCancel={() => setAuthOpen(false)} busy={busy} message={authMessage} />;
+  if (!isDemo && !user) return <PublicMarketplace
+    page={page}
+    directory={directory}
+    notice={notice}
+    onDismissNotice={() => setNotice('')}
+    onPageChange={setPage}
+    onManage={() => setAuthOpen(true)}
+    onBook={(spa, service) => setPublicSelected({ spa, service })}
+    selected={publicSelected}
+    onCloseBooking={() => setPublicSelected(null)}
+    onSubmitBooking={submitPublicBooking}
+  />;
 
   return <div className="app">
     <header>
       <a className="brand" href="#" onClick={event => { event.preventDefault(); setPage('dashboard'); }}>
         <div className="logo">SC</div><div><b>SPA CONNECT</b><small>Wellness, made simple.</small></div>
       </a>
-      <nav>{pages.map(([id, label]) => <button key={id} className={page === id ? 'active' : ''} onClick={() => setPage(id)}>{label}</button>)}</nav>
+      <nav>{pages.map(([id, label]) => <button key={id} className={page === id ? 'active' : ''} onClick={() => setPage(id)}>{label}</button>)}
+        <button className={`public-nav ${page === 'explore' ? 'active' : ''}`} onClick={() => setPage('explore')}>Explore spas</button>
+        <button className={`public-nav ${page === 'partner' ? 'active' : ''}`} onClick={() => setPage('partner')}>Spa listing</button>
+        {isDemo && <button className={`public-nav ${page === 'mybookings' ? 'active' : ''}`} onClick={() => setPage('mybookings')}>My requests</button>}
+      </nav>
       {isDemo ? <span className="mode-pill">Demo workspace</span> : <button className="sign-out" onClick={async () => { const { error } = await supabase.auth.signOut(); if (error) notify(`Could not sign out: ${errorText(error)}`); }}><LogOut size={15} /> Sign out</button>}
     </header>
     <main>
@@ -308,6 +456,9 @@ export default function App() {
 
       {page === 'appointments' && <PageHeading eyebrow="BOOKING MANAGEMENT" title="Appointments" action="New appointment" onAction={() => setModal('appointment')}><div className="search"><Search size={17} /><input placeholder="Search customer, service or status" value={search} onChange={event => setSearch(event.target.value)} /></div>
         {filteredAppointments.length ? <div className="table-wrap"><table><thead><tr><th>Guest</th><th>Service</th><th>Date & time</th><th>Therapist</th><th>Status</th><th></th></tr></thead><tbody>{filteredAppointments.map(item => <tr key={item.id}><td><b>{item.customer_name}</b></td><td>{item.service_name}</td><td>{item.appointment_date} · {item.appointment_time}</td><td>{item.staff_name}</td><td><select className="status-select" value={item.status} onChange={event => updateStatus('appointments', item, event.target.value)}>{['Pending', 'Confirmed', 'Completed', 'Cancelled'].map(status => <option key={status}>{status}</option>)}</select></td><td><button className="icon-button" aria-label="Delete appointment" onClick={() => remove('appointments', item.id)}><X size={15} /></button></td></tr>)}</tbody></table></div> : <Empty message="No appointments yet. Create one to build your schedule." />}
+        <section className="panel request-panel"><div className="panel-heading"><div><span className="eyebrow">PUBLIC DIRECTORY</span><h2>Incoming booking requests</h2></div></div>
+          {data.booking_requests.length ? data.booking_requests.map(item => <div className="admin-row" key={item.id}><div><b>{item.customer_name} · {fieldLabel(item.service_id, data.services)}</b><small>{item.appointment_date} at {item.appointment_time} · {item.phone}</small></div><select className="status-select" value={item.status} onChange={event => updateStatus('booking_requests', item, event.target.value)}>{['Pending', 'Confirmed', 'Declined', 'Cancelled'].map(status => <option key={status}>{status}</option>)}</select></div>) : <Empty message="Requests from your public spa listing will appear here." />}
+        </section>
       </PageHeading>}
 
       {page === 'customers' && <PageHeading eyebrow="GUEST RELATIONSHIPS" title="Customers" action="Add customer" onAction={() => setModal('customer')}>
@@ -338,9 +489,16 @@ export default function App() {
           {thisMonthPayments.length ? thisMonthPayments.map(item => <div className="admin-row" key={item.id}><div><b>{fieldLabel(item.customer_id, data.customers)}</b><small>{localDate(item.paid_at)} · {item.method}</small></div><strong>{currency(item.amount)}</strong></div>) : <Empty message="Paid records will appear in this monthly report." />}
         </section>
       </PageHeading>}
+
+      {page === 'explore' && <DirectoryPage directory={directory} onBook={(spa, service) => setPublicSelected({ spa, service })} />}
+      {page === 'partner' && <ListingPage isDemo={isDemo} business={business} services={data.services} onSubmit={savePublicListing} onManage={() => setAuthOpen(true)} />}
+      {page === 'mybookings' && <PageHeading eyebrow="YOUR APPOINTMENT REQUESTS" title="My booking requests">
+        {marketplaceBookings.length ? <div className="booking-list">{marketplaceBookings.map(item => <div className="booking" key={item.id}><div className="booking-icon"><CalendarDays /></div><div className="booking-info"><b>{item.spa}</b><span>{item.customer} · {item.service}</span><small>{item.date} at {item.time} · {item.phone}</small></div><span className={`status ${item.status.toLowerCase()}`}>{item.status}</span></div>)}</div> : <Empty message="Your spa booking requests will appear here." />}
+      </PageHeading>}
     </main>
     <footer><div className="brand"><div className="logo">SC</div><b>SPA CONNECT</b></div><span>© 2026 SPA CONNECT · Salon management</span><span>{isDemo ? 'Demo data stays in this browser.' : `Signed in as ${user.email}`}</span></footer>
     {modal && <RecordModal kind={modal} data={data} onClose={() => setModal('')} onSubmit={saveForm} />}
+    {publicSelected && <PublicBookingModal spa={publicSelected.spa} service={publicSelected.service} onClose={() => setPublicSelected(null)} onSubmit={submitPublicBooking} />}
   </div>;
 }
 
@@ -350,6 +508,58 @@ function Metric({ icon, label, value }) {
 
 function ConfigurationRequired() {
   return <main className="auth-wrap"><section className="auth-card"><div className="logo">SC</div><span className="eyebrow">PRODUCTION SETUP</span><h1>Connect your Supabase project</h1><p>SPA CONNECT is built, but this deployment has no Supabase connection configured. Add your project URL and public anon/publishable key to Netlify environment variables, then redeploy.</p><p className="setup-note">Run <code>schema.sql</code> in the Supabase SQL Editor before registering your first account. Never add a service-role key to this app.</p></section></main>;
+}
+
+function PublicMarketplace({ page, directory, notice, onDismissNotice, onPageChange, onManage, onBook, selected, onCloseBooking, onSubmitBooking }) {
+  return <div className="app public-app">
+    <header><a className="brand" href="#" onClick={event => { event.preventDefault(); onPageChange('explore'); }}><div className="logo">SC</div><div><b>SPA CONNECT</b><small>Wellness, made simple.</small></div></a>
+      <nav><button className={page === 'explore' ? 'active' : ''} onClick={() => onPageChange('explore')}>Explore spas</button><button className={page === 'partner' ? 'active' : ''} onClick={() => onPageChange('partner')}>For spa partners</button></nav>
+      <button className="primary" onClick={onManage}>Spa manager sign in</button>
+    </header>
+    <main>
+      {notice && <div className="notice">{notice}<button aria-label="Dismiss" onClick={onDismissNotice}><X size={16} /></button></div>}
+      {page === 'partner' ? <ListingPage isDemo={false} business={null} services={[]} onManage={onManage} /> : <DirectoryPage directory={directory} onBook={onBook} />}
+    </main>
+    <footer><div className="brand"><div className="logo">SC</div><b>SPA CONNECT</b></div><span>© 2026 SPA CONNECT · Bengaluru</span><span>Appointment requests are confirmed directly by each spa.</span></footer>
+    {selected && <PublicBookingModal spa={selected.spa} service={selected.service} onClose={onCloseBooking} onSubmit={onSubmitBooking} />}
+  </div>;
+}
+
+function DirectoryPage({ directory, onBook }) {
+  const [search, setSearch] = useState('');
+  const listings = directory.filter(spa => `${spa.name} ${spa.area || ''} ${spa.services?.map(service => service.name).join(' ') || ''}`.toLowerCase().includes(search.toLowerCase()));
+  return <>
+    <section className="hero directory-hero"><div><span className="eyebrow"><Sparkles size={15} /> YOUR WELLNESS DESTINATION</span><h1>Make time for<br /><em>feeling better.</em></h1><p>Discover spas, compare services and request an appointment in your city.</p><div className="search"><Search size={19} /><input aria-label="Search spa listings" placeholder="Search spa, area or treatment…" value={search} onChange={event => setSearch(event.target.value)} /></div></div><div className="hero-art"><div className="sun" /><div className="plant">✦</div><div className="art-card">BREATHE IN<br /><strong>RELAX</strong><br />BREATHE OUT</div></div></section>
+    <div className="section-head"><div><span className="eyebrow">HANDPICKED FOR YOU</span><h1>Explore spas</h1></div><span className="muted">{listings.length} locations</span></div>
+    {listings.length ? <div className="cards">{listings.map(spa => {
+      const service = spa.services?.find(item => item.active !== false);
+      return <article className="spa-card" key={spa.id}><div className="spa-image"><span>SPA EXPERIENCE</span><b>✧</b></div><div className="card-body"><div className="card-title"><h3>{spa.name}</h3></div><p className="muted"><MapPin size={14} /> {spa.area || 'Bengaluru'}</p><p>{spa.description || service?.name || 'Wellness services for you.'}</p><div className="card-foot"><div><small>Starting from</small><strong>{service ? currency(service.price) : 'Contact spa'}</strong></div>{service && <button className="primary" onClick={() => onBook(spa, service)}>Book now</button>}</div></div></article>;
+    })}</div> : <Empty message="No spa listings match your search yet." />}
+  </>;
+}
+
+function ListingPage({ isDemo, business, services, onSubmit, onManage }) {
+  if (!isDemo && !business) return <section className="partner-hero"><span className="eyebrow">GROW WITH SPA CONNECT</span><h1>Bring your spa to more guests.</h1><p>Create your workspace, add your services and publish your spa listing when you're ready.</p><button className="primary" onClick={onManage}>Sign in or create a workspace</button></section>;
+  return <><div className="section-head"><div><span className="eyebrow">GROW WITH SPA CONNECT</span><h1>{isDemo ? 'List your spa' : 'Your public spa listing'}</h1><p className="muted">{isDemo ? 'Add a local demo listing; demo data stays in this browser.' : 'Your active services and prices appear in the public spa directory.'}</p></div></div>
+    {!isDemo && <div className="listing-status"><span className={`status ${business.is_listed ? 'confirmed' : 'pending'}`}>{business.is_listed ? 'Published' : 'Not published'}</span><span className="muted">{services.filter(item => item.active !== false).length} active services</span></div>}
+    <form className="panel form-grid listing-form" onSubmit={onSubmit}>
+      <label>Spa name<input name="name" required defaultValue={business?.name || ''} /></label>
+      <label>Area / address<input name="area" required defaultValue={business?.area || ''} /></label>
+      {isDemo ? <><label>Main service<input name="service" required /></label><label>Starting price (₹)<input name="price" type="number" min="0" required /></label></> : <label className="listing-toggle"><input name="is_listed" type="checkbox" defaultChecked={business?.is_listed} /> Publish this listing in Explore</label>}
+      <label>Contact phone<input name="phone" type="tel" required defaultValue={business?.phone || ''} /></label>
+      <label>Description<input name="description" defaultValue={business?.description || ''} /></label>
+      <button className="primary" type="submit"><Plus size={16} />{isDemo ? 'Add spa listing' : 'Save listing'}</button>
+    </form>
+  </>;
+}
+
+function PublicBookingModal({ spa, service, onClose, onSubmit }) {
+  return <div className="overlay" onClick={onClose}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="public-booking-title" onClick={event => event.stopPropagation()}>
+    <button className="close" aria-label="Close" onClick={onClose}><X /></button><span className="eyebrow">REQUEST AN APPOINTMENT</span><h2 id="public-booking-title">{spa.name}</h2><p className="muted"><MapPin size={14} /> {spa.area || 'Bengaluru'} · {service.name}</p>
+    <form className="stack" onSubmit={onSubmit}><Field label="Your name" name="customer_name" required /><Field label="Phone number" name="phone" type="tel" required /><Field label="Date" name="appointment_date" type="date" min={dateToday()} required /><Field label="Time" name="appointment_time" type="time" required /><Field label="Notes (optional)" name="notes" />
+      <div className="total"><span>Estimated service price</span><b>{currency(service.price)}</b></div><p className="muted public-booking-note">Your contact details are shared only with this spa so they can respond to your request.</p><button className="primary full" type="submit">Submit booking request</button>
+    </form>
+  </section></div>;
 }
 
 function Empty({ message }) {
