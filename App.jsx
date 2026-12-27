@@ -7,7 +7,7 @@ import { supabase } from './supabase';
 
 const pages = [
   ['dashboard', 'Overview'], ['appointments', 'Appointments'], ['customers', 'Customers'],
-  ['staff', 'Staff'], ['services', 'Services'], ['payments', 'Payments'], ['reports', 'Reports']
+  ['staff', 'Staff & invitations'], ['services', 'Services'], ['payments', 'Payments'], ['reports', 'Reports']
 ];
 const emptyData = { customers: [], staff: [], services: [], appointments: [], payments: [] };
 const demoData = {
@@ -104,11 +104,14 @@ function AuthGate({ onAuthenticate, onCancel, busy, message }) {
 }
 
 export default function App() {
+  const isDemo = import.meta.env.DEV && !supabase;
+  const needsConfiguration = !supabase && !import.meta.env.DEV;
   const [data, setData] = useState(() => supabase ? emptyData : readDemoData());
   const [page, setPage] = useState(() => supabase ? 'explore' : 'dashboard');
   const [authOpen, setAuthOpen] = useState(false);
   const [user, setUser] = useState(null);
   const [business, setBusiness] = useState(null);
+  const [workspaceRole, setWorkspaceRole] = useState(isDemo ? 'owner' : null);
   const [directory, setDirectory] = useState(() => supabase ? [] : readDemoDirectory());
   const [marketplaceBookings, setMarketplaceBookings] = useState(readMarketplaceBookings);
   const [publicSelected, setPublicSelected] = useState(null);
@@ -118,9 +121,6 @@ export default function App() {
   const [authMessage, setAuthMessage] = useState('');
   const [modal, setModal] = useState('');
   const [search, setSearch] = useState('');
-  const isDemo = import.meta.env.DEV && !supabase;
-  const needsConfiguration = !supabase && !import.meta.env.DEV;
-
   const notify = message => {
     setNotice(message);
     window.setTimeout(() => setNotice(''), 4500);
@@ -134,6 +134,7 @@ export default function App() {
       if (error) setAuthMessage(error.message);
       if (alive && !authEventReceived) {
         setUser(result?.session?.user ?? null);
+        setWorkspaceRole(null);
         setPage(result?.session?.user ? 'dashboard' : 'explore');
         setAuthReady(true);
       }
@@ -142,6 +143,7 @@ export default function App() {
       authEventReceived = true;
       setUser(session?.user ?? null);
       setBusiness(null);
+      setWorkspaceRole(null);
       setData(emptyData);
       setPage(session?.user ? 'dashboard' : 'explore');
       if (session?.user) setAuthOpen(false);
@@ -165,22 +167,26 @@ export default function App() {
     const loadWorkspace = async () => {
       setBusy(true);
       try {
-        let { data: workspace, error } = await supabase.from('businesses').select('*').maybeSingle();
-        if (error) throw error;
-        if (!workspace) {
-          const created = await supabase.from('businesses').insert({ name: 'My Spa', owner_id: user.id }).select().single();
-          if (created.error) throw created.error;
-          workspace = created.data;
-        }
+        const memberships = await supabase.from('business_memberships').select('business_id,role').order('created_at', { ascending: true }).limit(1);
+        if (memberships.error) throw memberships.error;
+        const membership = memberships.data?.[0];
+        if (!membership) throw new Error('Your account is not assigned to a spa workspace. Ask its owner to send an invitation.');
+        const workspaceResult = await supabase.from('businesses').select('*').eq('id', membership.business_id).single();
+        if (workspaceResult.error) throw workspaceResult.error;
+        const workspace = workspaceResult.data;
         const results = await Promise.all(tableNames.map(name => supabase.from(name).select('*').order('created_at', { ascending: false })));
         const failed = results.find(result => result.error);
         if (failed?.error) throw failed.error;
         if (alive) {
           setBusiness(workspace);
+          setWorkspaceRole(membership.role);
           setData(Object.fromEntries(tableNames.map((name, index) => [name, results[index].data || []])));
         }
       } catch (error) {
-        if (alive) notify(`Unable to load your workspace: ${errorText(error)}`);
+        if (alive) {
+          setWorkspaceRole('unassigned');
+          notify(`Unable to load your workspace: ${errorText(error)}`);
+        }
       } finally {
         if (alive) setBusy(false);
       }
@@ -188,6 +194,20 @@ export default function App() {
     loadWorkspace();
     return () => { alive = false; };
   }, [user, isDemo]);
+
+  const isWorkspaceManager = isDemo || ['owner', 'manager'].includes(workspaceRole);
+  const canManageAppointments = isWorkspaceManager || workspaceRole === 'receptionist';
+  const visiblePages = pages.filter(([id]) => {
+    if (isDemo || isWorkspaceManager) return true;
+    if (workspaceRole === 'receptionist') return ['dashboard', 'appointments', 'customers'].includes(id);
+    if (workspaceRole === 'therapist') return ['dashboard', 'appointments'].includes(id);
+    return false;
+  });
+
+  useEffect(() => {
+    const publicPageAllowed = page === 'explore' || (page === 'partner' && (isDemo || isWorkspaceManager)) || (page === 'mybookings' && isDemo);
+    if (user && workspaceRole && !publicPageAllowed && !visiblePages.some(([id]) => id === page)) setPage('dashboard');
+  }, [user, workspaceRole, page]);
 
   useEffect(() => {
     if (!supabase) return;
@@ -401,6 +421,33 @@ export default function App() {
     }
   };
 
+  const inviteStaff = async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const values = Object.fromEntries(new FormData(form).entries());
+    try {
+      const { error } = await supabase.functions.invoke('invite-staff', {
+        body: {
+          business_id: business.id,
+          email: values.email,
+          role: values.role,
+          staff_id: values.staff_id || null
+        }
+      });
+      if (error) throw error;
+      form.reset();
+      notify(`Invitation sent to ${values.email}.`);
+    } catch (error) {
+      notify(`Could not invite staff: ${errorText(error)}`);
+    }
+  };
+
+  const refreshPayments = async () => {
+    const { data: payments, error } = await supabase.from('payments').select('*').order('created_at', { ascending: false });
+    if (error) throw error;
+    setData(current => ({ ...current, payments: payments || [] }));
+  };
+
   const appointments = useMemo(() => data.appointments.map(item => ({
     ...item,
     customer_name: fieldLabel(item.customer_id, data.customers),
@@ -419,6 +466,8 @@ export default function App() {
 
   if (needsConfiguration) return <ConfigurationRequired />;
   if (!authReady) return <main className="auth-wrap"><p>Loading secure sign-in…</p></main>;
+  if (!isDemo && user && workspaceRole === 'unassigned') return <main className="auth-wrap"><section className="auth-card"><div className="logo">SC</div><span className="eyebrow">WORKSPACE ACCESS</span><h1>No workspace assigned</h1><p>Ask a spa owner to invite this email address. After accepting the invitation, sign in again.</p><button className="primary full" onClick={async () => { const { error } = await supabase.auth.signOut(); if (error) notify(`Could not sign out: ${errorText(error)}`); }}>Sign out</button></section></main>;
+  if (!isDemo && user && (!workspaceRole || busy)) return <main className="auth-wrap"><p>Loading your secure workspace…</p></main>;
   if (!isDemo && !user && authOpen) return <AuthGate onAuthenticate={authenticate} onCancel={() => setAuthOpen(false)} busy={busy} message={authMessage} />;
   if (!isDemo && !user) return <PublicMarketplace
     page={page}
@@ -438,9 +487,9 @@ export default function App() {
       <a className="brand" href="#" onClick={event => { event.preventDefault(); setPage('dashboard'); }}>
         <div className="logo">SC</div><div><b>SPA CONNECT</b><small>Wellness, made simple.</small></div>
       </a>
-      <nav>{pages.map(([id, label]) => <button key={id} className={page === id ? 'active' : ''} onClick={() => setPage(id)}>{label}</button>)}
+      <nav>{visiblePages.map(([id, label]) => <button key={id} className={page === id ? 'active' : ''} onClick={() => setPage(id)}>{label}</button>)}
         <button className={`public-nav ${page === 'explore' ? 'active' : ''}`} onClick={() => setPage('explore')}>Explore spas</button>
-        <button className={`public-nav ${page === 'partner' ? 'active' : ''}`} onClick={() => setPage('partner')}>Spa listing</button>
+        {(isDemo || isWorkspaceManager) && <button className={`public-nav ${page === 'partner' ? 'active' : ''}`} onClick={() => setPage('partner')}>Spa listing</button>}
         {isDemo && <button className={`public-nav ${page === 'mybookings' ? 'active' : ''}`} onClick={() => setPage('mybookings')}>My requests</button>}
       </nav>
       {isDemo ? <span className="mode-pill">Demo workspace</span> : <button className="sign-out" onClick={async () => { const { error } = await supabase.auth.signOut(); if (error) notify(`Could not sign out: ${errorText(error)}`); }}><LogOut size={15} /> Sign out</button>}
@@ -451,26 +500,26 @@ export default function App() {
       {busy && !isDemo && <p className="muted">Loading workspace…</p>}
 
       {page === 'dashboard' && <>
-        <div className="welcome"><div><span className="eyebrow"><Sparkles size={14} /> YOUR WORKSPACE</span><h1>{business?.name || (isDemo ? 'Your spa, at a glance' : 'Welcome to SPA CONNECT')}</h1><p>Manage your day, your team and every guest appointment.</p></div><button className="primary" onClick={() => setModal('appointment')}><Plus size={16} /> New appointment</button></div>
-        <div className="stats four">
+        <div className="welcome"><div><span className="eyebrow"><Sparkles size={14} /> YOUR WORKSPACE</span><h1>{business?.name || (isDemo ? 'Your spa, at a glance' : 'Welcome to SPA CONNECT')}</h1><p>Manage your day, your team and every guest appointment.</p></div>{canManageAppointments && <button className="primary" onClick={() => setModal('appointment')}><Plus size={16} /> New appointment</button>}</div>
+        <div className={`stats ${isWorkspaceManager ? 'four' : ''}`}>
           <Metric icon={<CalendarDays />} label="Today's appointments" value={todayAppointments.length} />
-          <Metric icon={<Users />} label="Total customers" value={data.customers.length} />
-          <Metric icon={<CreditCard />} label="Today's revenue" value={currency(dailyRevenue)} />
-          <Metric icon={<Scissors />} label="Active services" value={data.services.filter(item => item.active !== false).length} />
+          {workspaceRole !== 'therapist' && <Metric icon={<Users />} label="Total customers" value={data.customers.length} />}
+          {isWorkspaceManager && <Metric icon={<CreditCard />} label="Today's revenue" value={currency(dailyRevenue)} />}
+          {workspaceRole !== 'therapist' && <Metric icon={<Scissors />} label="Active services" value={data.services.filter(item => item.active !== false).length} />}
         </div>
         <div className="dashboard-grid"><section className="panel"><div className="panel-heading"><div><span className="eyebrow">YOUR SCHEDULE</span><h2>Upcoming appointments</h2></div><button className="text-button" onClick={() => setPage('appointments')}>View all</button></div>
           {upcoming.length ? upcoming.slice(0, 5).map(item => <AppointmentRow key={item.id} item={item} />) : <Empty message="No upcoming appointments. Add your first booking to get started." />}
-        </section><aside className="panel reminder-panel"><div className="panel-heading"><div><span className="eyebrow">STAY IN TOUCH</span><h2>Booking reminders</h2></div><Clock3 /></div>
+        </section>{workspaceRole !== 'therapist' && <aside className="panel reminder-panel"><div className="panel-heading"><div><span className="eyebrow">STAY IN TOUCH</span><h2>Booking reminders</h2></div><Clock3 /></div>
           {reminders.length ? reminders.map(item => <div className="reminder" key={item.id}><b>{item.customer_name}</b><span>{item.service_name} · {item.appointment_date} at {item.appointment_time}</span><small>Reminder due {new Date(item.reminder_at).toLocaleString()}</small></div>) : <Empty message="No reminders due in the next 24 hours. Add a reminder when creating an appointment." />}
-          <p className="muted reminder-note">Reminders are shown here for staff to send. Automatic SMS/email delivery needs a messaging provider.</p>
-        </aside></div>
+          <p className="muted reminder-note">Email reminders are sent automatically when their reminder time arrives, once the scheduled delivery function is configured.</p>
+        </aside>}</div>
       </>}
 
-      {page === 'appointments' && <PageHeading eyebrow="BOOKING MANAGEMENT" title="Appointments" action="New appointment" onAction={() => setModal('appointment')}><div className="search"><Search size={17} /><input placeholder="Search customer, service or status" value={search} onChange={event => setSearch(event.target.value)} /></div>
-        {filteredAppointments.length ? <div className="table-wrap"><table><thead><tr><th>Guest</th><th>Service</th><th>Date & time</th><th>Therapist</th><th>Status</th><th></th></tr></thead><tbody>{filteredAppointments.map(item => <tr key={item.id}><td><b>{item.customer_name}</b></td><td>{item.service_name}</td><td>{item.appointment_date} · {item.appointment_time}</td><td>{item.staff_name}</td><td><select className="status-select" value={item.status} onChange={event => updateStatus('appointments', item, event.target.value)}>{['Pending', 'Confirmed', 'Completed', 'Cancelled'].map(status => <option key={status}>{status}</option>)}</select></td><td><button className="icon-button" aria-label="Delete appointment" onClick={() => remove('appointments', item.id)}><X size={15} /></button></td></tr>)}</tbody></table></div> : <Empty message="No appointments yet. Create one to build your schedule." />}
-        <section className="panel request-panel"><div className="panel-heading"><div><span className="eyebrow">PUBLIC DIRECTORY</span><h2>Incoming booking requests</h2></div></div>
+      {page === 'appointments' && <PageHeading eyebrow="BOOKING MANAGEMENT" title="Appointments" action={canManageAppointments ? 'New appointment' : undefined} onAction={() => setModal('appointment')}><div className="search"><Search size={17} /><input placeholder="Search customer, service or status" value={search} onChange={event => setSearch(event.target.value)} /></div>
+        {filteredAppointments.length ? <div className="table-wrap"><table><thead><tr><th>Guest</th><th>Service</th><th>Date & time</th><th>Therapist</th><th>Status</th>{isWorkspaceManager && <th>Payment</th>}{canManageAppointments && <th></th>}</tr></thead><tbody>{filteredAppointments.map(item => <tr key={item.id}><td><b>{item.customer_name}</b></td><td>{item.service_name}</td><td>{item.appointment_date} · {item.appointment_time}</td><td>{item.staff_name}</td><td>{workspaceRole === 'therapist' || canManageAppointments ? <select className="status-select" value={item.status} onChange={event => updateStatus('appointments', item, event.target.value)}>{['Pending', 'Confirmed', 'Completed', 'Cancelled'].map(status => <option key={status}>{status}</option>)}</select> : <span className={`status ${item.status.toLowerCase()}`}>{item.status}</span>}</td>{isWorkspaceManager && <td>{supabase && import.meta.env.VITE_RAZORPAY_KEY_ID && <RazorpayCheckoutButton appointment={item} existingPayment={data.payments.find(payment => payment.appointment_id === item.id && payment.status === 'Paid')} onNotify={notify} onPaid={refreshPayments} />}</td>}{canManageAppointments && <td><button className="icon-button" aria-label="Delete appointment" onClick={() => remove('appointments', item.id)}><X size={15} /></button></td>}</tr>)}</tbody></table></div> : <Empty message="No appointments yet. Create one to build your schedule." />}
+        {workspaceRole !== 'therapist' && <section className="panel request-panel"><div className="panel-heading"><div><span className="eyebrow">PUBLIC DIRECTORY</span><h2>Incoming booking requests</h2></div></div>
           {data.booking_requests.length ? data.booking_requests.map(item => <div className="admin-row" key={item.id}><div><b>{item.customer_name} · {fieldLabel(item.service_id, data.services)}</b><small>{item.appointment_date} at {item.appointment_time} · {item.phone}</small></div><select className="status-select" value={item.status} onChange={event => updateStatus('booking_requests', item, event.target.value)}>{['Pending', 'Confirmed', 'Declined', 'Cancelled'].map(status => <option key={status}>{status}</option>)}</select></div>) : <Empty message="Requests from your public spa listing will appear here." />}
-        </section>
+        </section>}
       </PageHeading>}
 
       {page === 'customers' && <PageHeading eyebrow="GUEST RELATIONSHIPS" title="Customers" action="Add customer" onAction={() => setModal('customer')}>
@@ -478,9 +527,10 @@ export default function App() {
         {!data.customers.length && <Empty message="Keep guest contact details and notes in one place." />}
       </PageHeading>}
 
-      {page === 'staff' && <PageHeading eyebrow="YOUR TEAM" title="Staff & therapists" action="Add team member" onAction={() => setModal('staff')}>
-        <div className="entity-grid">{data.staff.map(item => <article className="entity-card" key={item.id}><div className="avatar"><Users size={17} /></div><div className="entity-details"><b>{item.name}</b><span>{item.role}</span><small>{item.phone || item.email || 'Contact not added'}</small></div><button className="icon-button" aria-label={`Delete ${item.name}`} onClick={() => remove('staff', item.id)}><X size={15} /></button></article>)}</div>
+      {page === 'staff' && <PageHeading eyebrow="YOUR TEAM" title="Staff & therapists" action={isWorkspaceManager ? 'Add team member' : undefined} onAction={() => setModal('staff')}>
+        <div className="entity-grid">{data.staff.map(item => <article className="entity-card" key={item.id}><div className="avatar"><Users size={17} /></div><div className="entity-details"><b>{item.name}</b><span>{item.role}</span><small>{item.phone || item.email || 'Contact not added'}</small></div>{isWorkspaceManager && <button className="icon-button" aria-label={`Delete ${item.name}`} onClick={() => remove('staff', item.id)}><X size={15} /></button>}</article>)}</div>
         {!data.staff.length && <Empty message="Add therapists and staff to assign them to appointments." />}
+        {isWorkspaceManager && supabase && <InviteStaffForm staff={data.staff} onSubmit={inviteStaff} />}
       </PageHeading>}
 
       {page === 'services' && <PageHeading eyebrow="TREATMENT MENU" title="Services & pricing" action="Add service" onAction={() => setModal('service')}>
@@ -593,6 +643,91 @@ function PublicBookingModal({ spa, service, onClose, onSubmit }) {
       <div className="total"><span>Estimated service price</span><b>{currency(service.price)}</b></div><p className="muted public-booking-note">Your contact details are shared only with this spa so they can respond to your request.</p><button className="primary full" type="submit" disabled={submitting || (requiresCaptcha && (!siteKey || !captchaToken))}>{submitting ? 'Sending…' : 'Submit booking request'}</button>
     </form>
   </section></div>;
+}
+
+function InviteStaffForm({ staff, onSubmit }) {
+  const [role, setRole] = useState('receptionist');
+  const [submitting, setSubmitting] = useState(false);
+  const availableStaff = staff.filter(member => !member.user_id && member.active !== false);
+  const submit = async event => {
+    setSubmitting(true);
+    try {
+      await onSubmit(event);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+  return <section className="panel invite-panel">
+    <div className="panel-heading"><div><span className="eyebrow">TEAM ACCESS</span><h2>Invite a team member</h2></div></div>
+    <p className="muted">They will receive a secure sign-in invitation. Access is enforced by workspace role policies.</p>
+    <form className="invite-form" onSubmit={submit}>
+      <label>Email address<input name="email" type="email" autoComplete="email" required placeholder="teammate@example.com" /></label>
+      <label>Workspace role<select name="role" value={role} onChange={event => setRole(event.target.value)}><option value="manager">Manager</option><option value="receptionist">Receptionist</option><option value="therapist">Therapist</option></select></label>
+      {role === 'therapist' && <label>Link staff record<select name="staff_id" required><option value="">Select a staff record…</option>{availableStaff.map(member => <option key={member.id} value={member.id}>{member.name}</option>)}</select>{!availableStaff.length && <small className="form-hint">Create an unlinked staff record first.</small>}</label>}
+      <button className="primary" type="submit" disabled={submitting || (role === 'therapist' && !availableStaff.length)}>{submitting ? 'Sending…' : 'Send invitation'}</button>
+    </form>
+  </section>;
+}
+
+function RazorpayCheckoutButton({ appointment, existingPayment, onNotify, onPaid }) {
+  const [busy, setBusy] = useState(false);
+  if (existingPayment) return <span className="paid-tag">Paid online</span>;
+  const startCheckout = async () => {
+    setBusy(true);
+    try {
+      await loadRazorpayCheckout();
+      const { data, error } = await supabase.functions.invoke('create-razorpay-order', {
+        body: { appointment_id: appointment.id }
+      });
+      if (error) throw error;
+      if (!data?.order_id || !data?.amount) throw new Error(data?.error || 'Payment order could not be created.');
+      const checkout = new window.Razorpay({
+        key: import.meta.env.VITE_RAZORPAY_KEY_ID,
+        order_id: data.order_id,
+        amount: data.amount,
+        currency: data.currency || 'INR',
+        name: 'SPA CONNECT',
+        description: appointment.service_name || 'Spa appointment',
+        notes: { appointment_id: appointment.id },
+        theme: { color: '#17483c' },
+        handler: () => {
+          setBusy(false);
+          onNotify('Payment submitted. Waiting for the verified gateway confirmation.');
+          window.setTimeout(() => onPaid().catch(error => onNotify(`Payment was received but records could not refresh: ${errorText(error)}`)), 3000);
+        },
+        modal: { ondismiss: () => setBusy(false) }
+      });
+      checkout.on('payment.failed', () => {
+        setBusy(false);
+        onNotify('Payment was not completed. You can try again.');
+      });
+      checkout.open();
+    } catch (error) {
+      setBusy(false);
+      onNotify(`Could not start online payment: ${errorText(error)}`);
+    }
+  };
+  return <button type="button" className="secondary pay-online" disabled={busy} onClick={startCheckout}>{busy ? 'Loading…' : 'Pay online'}</button>;
+}
+
+function loadRazorpayCheckout() {
+  if (window.Razorpay) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    let script = document.querySelector('script[data-spa-connect-razorpay]');
+    const loaded = () => window.Razorpay ? resolve() : reject(new Error('Razorpay Checkout failed to initialize.'));
+    if (script) {
+      script.addEventListener('load', loaded, { once: true });
+      script.addEventListener('error', () => reject(new Error('Razorpay Checkout could not load.')), { once: true });
+      return;
+    }
+    script = document.createElement('script');
+    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
+    script.async = true;
+    script.dataset.spaConnectRazorpay = 'true';
+    script.addEventListener('load', loaded, { once: true });
+    script.addEventListener('error', () => reject(new Error('Razorpay Checkout could not load.')), { once: true });
+    document.head.appendChild(script);
+  });
 }
 
 function TurnstileWidget({ siteKey, onVerify, onError }) {
