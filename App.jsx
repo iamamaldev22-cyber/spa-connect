@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays, Check, Clock3, CreditCard, LogOut, MapPin, Plus,
   Search, Scissors, ShieldCheck, Sparkles, Users, X
@@ -326,21 +326,26 @@ export default function App() {
           amount: service.price, notes: values.notes, status: 'Pending', created_at: new Date().toISOString()
         }, ...current]);
       } else {
-        const { error } = await supabase.from('booking_requests').insert({
-          business_id: publicSelected.spa.id,
-          service_id: publicSelected.service.id,
-          customer_name: values.customer_name,
-          phone: values.phone,
-          appointment_date: values.appointment_date,
-          appointment_time: values.appointment_time,
-          notes: values.notes || null
+        const { error } = await supabase.functions.invoke('public-booking-request', {
+          body: {
+            business_id: publicSelected.spa.id,
+            service_id: publicSelected.service.id,
+            customer_name: values.customer_name,
+            phone: values.phone,
+            appointment_date: values.appointment_date,
+            appointment_time: values.appointment_time,
+            notes: values.notes || null,
+            turnstile_token: values.turnstile_token
+          }
         });
         if (error) throw error;
       }
       setPublicSelected(null);
       notify('Booking request sent. The spa will contact you to confirm.');
+      return true;
     } catch (error) {
       notify(`Could not submit your booking request: ${errorText(error)}`);
+      return false;
     }
   };
 
@@ -561,12 +566,83 @@ function ListingPage({ isDemo, business, services, onSubmit, onManage }) {
 }
 
 function PublicBookingModal({ spa, service, onClose, onSubmit }) {
+  const requiresCaptcha = Boolean(supabase);
+  const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY;
+  const [captchaToken, setCaptchaToken] = useState('');
+  const [captchaError, setCaptchaError] = useState('');
+  const [captchaAttempt, setCaptchaAttempt] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const handleSubmit = async event => {
+    setSubmitting(true);
+    try {
+      const succeeded = await onSubmit(event);
+      if (!succeeded && requiresCaptcha) {
+        setCaptchaToken('');
+        setCaptchaError('');
+        setCaptchaAttempt(current => current + 1);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
   return <div className="overlay" onClick={onClose}><section className="modal" role="dialog" aria-modal="true" aria-labelledby="public-booking-title" onClick={event => event.stopPropagation()}>
     <button className="close" aria-label="Close" onClick={onClose}><X /></button><span className="eyebrow">REQUEST AN APPOINTMENT</span><h2 id="public-booking-title">{spa.name}</h2><p className="muted"><MapPin size={14} /> {spa.area || 'Bengaluru'} · {service.name}</p>
-    <form className="stack" onSubmit={onSubmit}><Field label="Your name" name="customer_name" required /><Field label="Phone number" name="phone" type="tel" required /><Field label="Date" name="appointment_date" type="date" min={dateToday()} required /><Field label="Time" name="appointment_time" type="time" required /><Field label="Notes (optional)" name="notes" />
-      <div className="total"><span>Estimated service price</span><b>{currency(service.price)}</b></div><p className="muted public-booking-note">Your contact details are shared only with this spa so they can respond to your request.</p><button className="primary full" type="submit">Submit booking request</button>
+    <form className="stack" onSubmit={event => { event.preventDefault(); handleSubmit(event); }}><Field label="Your name" name="customer_name" required /><Field label="Phone number" name="phone" type="tel" required /><Field label="Date" name="appointment_date" type="date" min={dateToday()} required /><Field label="Time" name="appointment_time" type="time" required /><Field label="Notes (optional)" name="notes" />
+      {requiresCaptcha && siteKey && <><input type="hidden" name="turnstile_token" value={captchaToken} /><TurnstileWidget key={captchaAttempt} siteKey={siteKey} onVerify={setCaptchaToken} onError={setCaptchaError} /></>}
+      {requiresCaptcha && (!siteKey || captchaError) && <p className="form-hint" role="alert">{captchaError || 'Online booking is not configured yet. Please contact the spa directly.'}</p>}
+      <div className="total"><span>Estimated service price</span><b>{currency(service.price)}</b></div><p className="muted public-booking-note">Your contact details are shared only with this spa so they can respond to your request.</p><button className="primary full" type="submit" disabled={submitting || (requiresCaptcha && (!siteKey || !captchaToken))}>{submitting ? 'Sending…' : 'Submit booking request'}</button>
     </form>
   </section></div>;
+}
+
+function TurnstileWidget({ siteKey, onVerify, onError }) {
+  const container = useRef(null);
+  const widgetId = useRef(null);
+  const callbacks = useRef({ onVerify, onError });
+  callbacks.current = { onVerify, onError };
+
+  useEffect(() => {
+    let active = true;
+    const renderWidget = () => {
+      if (!active || !container.current || !window.turnstile || widgetId.current !== null) return;
+      try {
+        widgetId.current = window.turnstile.render(container.current, {
+          sitekey: siteKey,
+          action: 'public-booking',
+          callback: token => callbacks.current.onVerify(token),
+          'expired-callback': () => callbacks.current.onVerify(''),
+          'error-callback': () => {
+            callbacks.current.onVerify('');
+            callbacks.current.onError('CAPTCHA could not load. Refresh and try again.');
+          }
+        });
+      } catch {
+        callbacks.current.onError('CAPTCHA could not load. Refresh and try again.');
+      }
+    };
+    let script = document.querySelector('script[data-spa-connect-turnstile]');
+    if (!script) {
+      script = document.createElement('script');
+      script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+      script.async = true;
+      script.defer = true;
+      script.dataset.spaConnectTurnstile = 'true';
+      script.addEventListener('load', renderWidget);
+      script.addEventListener('error', () => callbacks.current.onError('CAPTCHA could not load. Refresh and try again.'), { once: true });
+      document.head.appendChild(script);
+    } else {
+      script.addEventListener('load', renderWidget);
+    }
+    renderWidget();
+    return () => {
+      active = false;
+      script?.removeEventListener('load', renderWidget);
+      if (widgetId.current !== null && window.turnstile) window.turnstile.remove(widgetId.current);
+      widgetId.current = null;
+    };
+  }, [siteKey]);
+
+  return <div ref={container} aria-label="Spam protection" />;
 }
 
 function Empty({ message }) {
