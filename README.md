@@ -16,7 +16,7 @@ Without Supabase credentials, local development uses a clearly labeled demo work
 2. In **Project Settings → API**, copy the Project URL and the public anon/publishable key.
 3. For local development, copy `.env.example` to `.env.local` and fill in `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`. Restart Vite.
 4. Use the app's **Create an account** form. Supabase may require email confirmation before sign-in.
-5. In Supabase **Authentication → URL Configuration**, set the production site URL and add the local and production callback URLs to the redirect allow list.
+5. In Supabase **Authentication → URL Configuration**, set the production site URL and add the production domain, `https://deploy-preview-*-spa-connect.netlify.app/**`, and `http://localhost:5173/**` to the redirect allow list. Sign-up confirmation redirects back to the origin where registration started.
 
 Only a project's public anon/publishable key belongs in `VITE_SUPABASE_ANON_KEY`. Never put a Supabase service-role/secret key in a `VITE_*` variable, browser code, GitHub, or Netlify. Row Level Security is enabled on the business and operational tables; each workspace is restricted to its owner.
 

@@ -232,7 +232,14 @@ export default function App() {
     setAuthMessage('');
     try {
       const result = action === 'signup'
-        ? await supabase.auth.signUp({ email: form.email, password: form.password, options: { data: { business_name: form.business } } })
+        ? await supabase.auth.signUp({
+          email: form.email,
+          password: form.password,
+          options: {
+            data: { business_name: form.business },
+            emailRedirectTo: window.location.origin
+          }
+        })
         : await supabase.auth.signInWithPassword({ email: form.email, password: form.password });
       if (result.error) throw result.error;
       if (action === 'signup' && !result.data.session) setAuthMessage('Account created. Check your email to confirm it, then sign in.');
